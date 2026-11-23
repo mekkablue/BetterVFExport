@@ -11,11 +11,9 @@
 #
 ###########################################################################################################
 
-from __future__ import division, print_function, unicode_literals
 import objc
 import os
 import subprocess
-import fontTools
 from fontTools import ttLib
 from fontTools.ttLib.tables import otTables
 from GlyphsApp import Glyphs, DOCUMENTEXPORTED, FILE_MENU, INSTANCETYPEVARIABLE
@@ -295,6 +293,125 @@ def fixItalicFvar(font, fontPath):
 		font.save(fontPath, reorderTables=False)
 
 
+@objc.python_method
+def nameIDOf(nameTable, string):
+	"""Returns the ID of the first name table entry with that string (Windows entries first), or None."""
+	candidates = [nameRecord for nameRecord in nameTable.names if nameRecord.toUnicode() == string]
+	candidates.sort(key=lambda nameRecord: nameRecord.platformID != 3)
+	return candidates[0].nameID if candidates else None
+
+
+@objc.python_method
+def fixStyleLinking(font, fontPath):
+	"""
+	Adds an elidable ital=0 → 1 entry if STAT has an ital axis but no axis value for it.
+	Makes the STAT axis value of wdth=100 elidable. Turns the axis value of wght=400 and ital=0 (or, if there is no ital axis, slnt=0)
+	into a Format 3 (style linking) entry that is elidable (Flags=2), linked to wght=700,
+	ital=1 or the most negative value of the slnt axis. Keeps AxisIndex, ValueNameID and Value.
+	"""
+	if "STAT" not in font:
+		return
+
+	statTable = font["STAT"].table
+	axisTags = [axisInfo["tag"] for axisInfo in designAxisRecordDict(statTable)]
+	axisValueArray = getattr(statTable, "AxisValueArray", None)
+	if axisValueArray is None:
+		axisValueArray = statTable.AxisValueArray = otTables.AxisValueArray()
+		axisValueArray.AxisValue = []
+	if not axisValueArray.AxisValue and "ital" not in axisTags:
+		return
+	fvarAxes = {axis.axisTag: axis for axis in font["fvar"].axes} if "fvar" in font else {}
+
+	regularValues = {"wght": 400, "ital": 0, "slnt": 0}
+	targetTags = [tag for tag in ("wght",) if tag in axisTags]
+	if "ital" in axisTags:
+		targetTags.append("ital")
+	elif "slnt" in axisTags:
+		targetTags.append("slnt")
+
+	anythingChanged = False
+
+	# ital axis without any axis value: add a single elidable style linking entry ital=0 → 1
+	if "ital" in axisTags:
+		italIndex = axisTags.index("ital")
+		hasItalValue = False
+		for axisValue in axisValueArray.AxisValue:
+			if axisValue.Format == 4:
+				hasItalValue = hasItalValue or any(record.AxisIndex == italIndex for record in axisValue.AxisValueRecord)
+			elif axisValue.AxisIndex == italIndex:
+				hasItalValue = True
+		if not hasItalValue:
+			nameTable = font["name"]
+			nameID = nameIDOf(nameTable, "Roman")
+			if nameID is None:
+				nameID = nameIDOf(nameTable, "Regular")
+			if nameID is None:
+				nameID = statTable.ElidedFallbackNameID
+			romanValue = otTables.AxisValue()
+			romanValue.Format = 3
+			romanValue.AxisIndex = italIndex
+			romanValue.Flags = 2
+			romanValue.ValueNameID = nameID
+			romanValue.Value = 0.0
+			romanValue.LinkedValue = 1.0
+			axisValueArray.AxisValue.append(romanValue)
+			anythingChanged = True
+
+	# wdth=100 is made elidable, whatever its format (other flag bits are kept):
+	for axisValue in axisValueArray.AxisValue:
+		if axisValue.AxisIndex >= len(axisTags) or axisTags[axisValue.AxisIndex] != "wdth" or axisValue.Format == 4:
+			continue
+		value = axisValue.NominalValue if axisValue.Format == 2 else axisValue.Value
+		if value == 100 and not axisValue.Flags & 2:
+			axisValue.Flags |= 2
+			anythingChanged = True
+
+	def linkedValueFor(axisTag):
+		if axisTag == "wght":
+			return 700
+		if axisTag == "ital":
+			return 1
+		fvarAxis = fvarAxes.get(axisTag)
+		if fvarAxis is not None and fvarAxis.minValue < 0:
+			return fvarAxis.minValue
+		return None
+
+	handledTags = set()
+	newAxisValues = []
+	for axisValue in axisValueArray.AxisValue:
+		axisTag = axisTags[axisValue.AxisIndex] if axisValue.AxisIndex < len(axisTags) else None
+		isTarget = axisTag in targetTags and axisValue.Format in (1, 3) and axisValue.Value == regularValues[axisTag]
+		if not isTarget:
+			newAxisValues.append(axisValue)
+			continue
+
+		if axisTag in handledTags:
+			# duplicate of the style linking entry
+			anythingChanged = True
+			continue
+
+		linkedValue = linkedValueFor(axisTag)
+		if linkedValue is None:
+			print("⚠️ Better VF Export: no negative value on the ‘%s’ axis, cannot style-link %s=%s." % (axisTag, axisTag, axisValue.Value))
+			newAxisValues.append(axisValue)
+			continue
+
+		handledTags.add(axisTag)
+		if axisValue.Format != 3 or axisValue.Flags != 2 or getattr(axisValue, "LinkedValue", None) != linkedValue:
+			axisValue.Format = 3
+			axisValue.Flags = 2
+			axisValue.LinkedValue = linkedValue
+			anythingChanged = True
+		newAxisValues.append(axisValue)
+
+	if anythingChanged:
+		axisValueArray.AxisValue = newAxisValues
+		statTable.AxisValueCount = len(newAxisValues)
+		if statTable.Version < 0x00010001:  # Format 3 needs STAT 1.1
+			statTable.Version = 0x00010001
+		font.save(fontPath, reorderTables=False)
+
+
 class BetterVFExportCallback(GeneralPlugin):
 
 	@objc.python_method
@@ -324,7 +441,7 @@ class BetterVFExportCallback(GeneralPlugin):
 		try:
 			image = NSImage.imageWithSystemSymbolName_accessibilityDescription_("checkmark", "checkmark")
 			newMenuItem.setImage_(image)
-		except:
+		except Exception:
 			newMenuItem.setState_(True)
 		Glyphs.menu[FILE_MENU].append(newMenuItem)
 
@@ -340,6 +457,8 @@ class BetterVFExportCallback(GeneralPlugin):
 			font = ttLib.TTFont(fontPath)
 			# FIX STAT
 			parameterToSTAT(instance, font, fontPath)
+			# FIX STYLE LINKING
+			fixStyleLinking(font, fontPath)
 			# FIX FVAR
 			fixItalicFvar(font, fontPath)
 

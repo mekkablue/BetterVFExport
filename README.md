@@ -1,6 +1,6 @@
 # Better VF Export
 
-Plug-in for Glyphs 3. Changes the variable font export in Glyphs 3 so that you have better control over `STAT` and `fvar` table entries.
+Plug-in for Glyphs 3 and 4. Changes the variable font export so that you have better control over `STAT` and `fvar` table entries.
 
 ## Define Axis Values in a VF Setting
 
@@ -34,6 +34,10 @@ The export plug-in fixes italic PostScript names in the `fvar` table. It turns n
 
 Note that the respective changes happen entirely in the `name` table.
 
+## Style linking for Regular
+
+After the export, the plug-in makes sure that the Regular values in `STAT` are style-linked and elidable. Independently of the *Axis Values* parameters, it turns the axis value of `wght=400` and of `ital=0` (or, if there is no `ital` axis, `slnt=0`) into a Format 3 entry (style linking) with `Flags=2` (elidable). It keeps the existing axis index, name and value, and links to `wght=700`, `ital=1`, or the most negative value of the `slnt` axis. Equivalent Format 1 duplicates are removed. Range (Format 2) entries are left alone. The axis value at `wdth=100` is made elidable too, in whatever format it is. If `STAT` has an `ital` axis but no axis value for it, the plug-in adds one elidable style-linked entry `ital=0>1`, named ‘Roman’ if that name exists in the font, otherwise ‘Regular’, otherwise the fallback name.
+
 ## Installation
 
 1. Open *Window > Plugin Manager* and install the *Better VF Export* plug-in from the *Plugins* tab. It requires the installation of the *Python* and *FontTools* modules.
@@ -63,7 +67,7 @@ del Glyphs.defaults["com.mekkablue.BetterVFExport.openInFinder"]
 
 ## Requirements
 
-The plugin works in Glyphs 3.3 or later, and has been tested on macOS Sequoia 15.5. Perhaps it works on earlier versions too, but I cannot guarantee that.
+The plugin works in Glyphs 4, and in Glyphs 3.3 or later.
 
 ## License
 
