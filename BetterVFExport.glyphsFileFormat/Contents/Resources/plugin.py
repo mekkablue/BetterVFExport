@@ -20,6 +20,7 @@ import os
 import subprocess
 from fontTools import ttLib
 from fontTools.ttLib.tables import otTables
+from fontTools.ttLib.tables._g_l_y_f import flagOverlapSimple
 from GlyphsApp import Glyphs, INSTANCETYPEVARIABLE, VARIABLE, PLAIN, WOFF, WOFF2
 from GlyphsApp.plugins import FileFormatPlugin
 
@@ -313,6 +314,29 @@ def fixItalicFvar(font, fontPath):
 
 
 @objc.python_method
+def setOverlapSimpleFlag(font, fontPath):
+	"""
+	Sets the OVERLAP_SIMPLE bit (0x40) on the first point of every simple glyph in TrueType-flavored
+	fonts (.ttf, .woff, .woff2 with a glyf table), so that rasterizers that honor it, like Apple's, render
+	the overlaps of variable fonts correctly. Does not apply to CFF2 (no glyf table).
+	See https://github.com/google/fonts/issues/11120
+	"""
+	if not fontPath.lower().endswith((".ttf", ".woff", ".woff2")) or "glyf" not in font:
+		return
+
+	anythingChanged = False
+	glyfTable = font["glyf"]
+	for glyphName in font.getGlyphOrder():
+		glyph = glyfTable[glyphName]
+		if glyph.numberOfContours > 0 and not glyph.flags[0] & flagOverlapSimple:
+			glyph.flags[0] |= flagOverlapSimple
+			anythingChanged = True
+
+	if anythingChanged:
+		font.save(fontPath, reorderTables=False)
+
+
+@objc.python_method
 def nameIDOf(nameTable, string):
 	"""Returns the ID of the first name table entry with that string (Windows entries first), or None."""
 	candidates = [nameRecord for nameRecord in nameTable.names if nameRecord.toUnicode() == string]
@@ -509,6 +533,9 @@ class BetterVFExport(FileFormatPlugin):
 
 				# FIX FVAR
 				fixItalicFvar(font, fontPath)
+
+				# SET OVERLAP_SIMPLE FLAG
+				setOverlapSimpleFlag(font, fontPath)
 
 
 		if Glyphs.defaults[openInFinderPref] and os.path.exists(currentExportPath):
