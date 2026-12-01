@@ -38,6 +38,14 @@ Note that the respective changes happen entirely in the `name` table.
 
 After the export, the plug-in makes sure that the Regular values in `STAT` are style-linked and elidable. Independently of the *Axis Values* parameters, it turns the axis value of `wght=400` and of `ital=0` (or, if there is no `ital` axis, `slnt=0`) into a Format 3 entry (style linking) with `Flags=2` (elidable). It keeps the existing axis index, name and value, and links to `wght=700`, `ital=1`, or the most negative value of the `slnt` axis. Equivalent Format 1 duplicates are removed. Range (Format 2) entries are left alone. The axis value at `wdth=100` is made elidable too, in whatever format it is. If `STAT` has an `ital` axis but no axis value for it, the plug-in adds one elidable style-linked entry `ital=0>1`, named ‘Roman’ if that name exists in the font, otherwise ‘Regular’, otherwise the fallback name.
 
+## OVERLAP_SIMPLE flag for TrueType-flavored fonts
+
+If an exported font has a `.ttf`, `.woff` or `.woff2` ending and a `glyf` table, the plug-in sets the `OVERLAP_SIMPLE` bit (`0x40`) on the first point of every simple glyph. Rasterizers that honor the bit, like Apple’s, then fill overlapping contours correctly, which variable fonts with overlaps need. Composite glyphs and empty glyphs are left alone.
+
+This does not apply to CFF2 exports, because they have no `glyf` table.
+
+Discussion: [google/fonts#11120](https://github.com/google/fonts/issues/11120)
+
 ## Installation
 
 1. Open *Window > Plugin Manager* and install the *Better VF Export* plug-in from the *Plugins* tab. It requires the installation of the *Python* and *FontTools* modules.
