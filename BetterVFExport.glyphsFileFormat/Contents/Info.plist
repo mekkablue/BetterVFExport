@@ -24,9 +24,9 @@
 	<key>CFBundleName</key>
 	<string>BetterVFExport</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.0</string> <!-- 1.0 -->
+	<string>1.2.0</string> <!-- 1.0 -->
 	<key>CFBundleVersion</key>
-	<string>5</string> <!-- 123 -->
+	<string>6</string> <!-- 123 -->
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright, Rainer Erich Scheichelbauer, 2025</string>
 	<key>NSPrincipalClass</key>
