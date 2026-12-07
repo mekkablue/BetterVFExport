@@ -265,6 +265,151 @@ def parameterToSTAT(variableFontExport, font, fontPath):
 
 
 @objc.python_method
+def statAxisValueNameIDs(statTable, coordinates, axisTags):
+	"""
+	Finds the STAT axis values that describe a position in the design space, e.g. {"wght": 700.0, "ital": 1.0}.
+	Returns a list of (ordering, nameID, elidable) tuples, or None if any axis of the position has no matching axis value.
+	Format 4 (multi-axis) values are used first, if all of their records match. Format 1 and 3 match their Value
+	exactly, Format 2 matches if the position is in the range (the nominal value wins).
+	"""
+	axisValues = statTable.AxisValueArray.AxisValue if statTable.AxisValueArray else []
+	orderings = {index: record.AxisOrdering for index, record in enumerate(statTable.DesignAxisRecord.Axis)}
+	remainingIndexes = {index for index, tag in enumerate(axisTags) if tag in coordinates}
+	found = []
+
+	for axisValue in axisValues:
+		if axisValue.Format != 4:
+			continue
+		records = axisValue.AxisValueRecord
+		recordIndexes = {record.AxisIndex for record in records}
+		if not recordIndexes <= remainingIndexes or len(recordIndexes) < 2:
+			continue
+		if all(coordinates.get(axisTags[record.AxisIndex]) == record.Value for record in records):
+			found.append((min(orderings[index] for index in recordIndexes), axisValue.ValueNameID, bool(axisValue.Flags & 2)))
+			remainingIndexes -= recordIndexes
+
+	for axisIndex in sorted(remainingIndexes):
+		coordinate = coordinates[axisTags[axisIndex]]
+		exactMatch = None
+		rangeMatch = None
+		for axisValue in axisValues:
+			if axisValue.Format == 4 or axisValue.AxisIndex != axisIndex:
+				continue
+			if axisValue.Format == 2:
+				if axisValue.NominalValue == coordinate:
+					exactMatch = exactMatch or axisValue
+				elif axisValue.RangeMinValue <= coordinate <= axisValue.RangeMaxValue:
+					rangeMatch = rangeMatch or axisValue
+			elif axisValue.Value == coordinate:
+				exactMatch = exactMatch or axisValue
+		axisValue = exactMatch or rangeMatch
+		if axisValue is None:
+			return None
+		found.append((orderings[axisIndex], axisValue.ValueNameID, bool(axisValue.Flags & 2)))
+
+	return found
+
+
+@objc.python_method
+def rebuildFvarInstances(font, fontPath):
+	"""
+	Renames the named instances of the fvar table after the STAT table (which should already be fixed):
+	for every instance, the names of the STAT axis values at its design space coordinates are joined in the order
+	of the STAT axes, without the elidable ones (e.g. no ‘Roman’ for ital=0). If all of them are elidable,
+	the elided fallback name is used (‘Regular’). PostScript names are rebuilt from the same particles.
+	Instances for which the STAT table has no axis value on one of the axes stay untouched.
+	Nothing is changed if the new names would not be unique.
+	"""
+	if "STAT" not in font or "fvar" not in font or "name" not in font:
+		return
+	fvarTable = font["fvar"]
+	statTable = font["STAT"].table
+	if not fvarTable.instances or not statTable.DesignAxisRecord:
+		return
+
+	nameTable = font["name"]
+	axisTags = [axisInfo["tag"] for axisInfo in designAxisRecordDict(statTable)]
+
+	# collect all new names before anything is changed:
+	newNames = []
+	for instance in fvarTable.instances:
+		foundValues = statAxisValueNameIDs(statTable, instance.coordinates, axisTags)
+		if foundValues is None:
+			newNames.append(None)
+			continue
+		particles = []
+		for ordering, nameID, elidable in sorted(foundValues, key=lambda found: found[0]):
+			particle = nameTable.getDebugName(nameID)
+			if particle is None:
+				particles = None
+				break
+			if not elidable:
+				particles.append(particle)
+		if particles is not None and not particles:
+			fallbackName = nameTable.getDebugName(statTable.ElidedFallbackNameID)
+			particles = [fallbackName] if fallbackName else None
+		newNames.append(" ".join(particles) if particles else None)
+
+	finalNames = [newName or nameTable.getDebugName(instance.subfamilyNameID) for newName, instance in zip(newNames, fvarTable.instances)]
+	if len(set(finalNames)) != len(finalNames):
+		print("⚠️ Better VF Export: the STAT table would give duplicate fvar instance names, left fvar untouched.")
+		return
+
+	# PostScript name prefix: name ID 25, or the part before the hyphen of an existing PostScript name
+	postScriptPrefix = nameTable.getDebugName(25)
+	if not postScriptPrefix:
+		for instance in fvarTable.instances:
+			existingName = nameTable.getDebugName(instance.postscriptNameID) if instance.postscriptNameID != 0xFFFF else None
+			if existingName and "-" in existingName:
+				postScriptPrefix = existingName.split("-")[0]
+				break
+
+	def nameIDFor(string):
+		# reuse a name that is there already, otherwise add one
+		for nameRecord in nameTable.names:
+			if nameRecord.nameID in (2, 17) or nameRecord.nameID > 255:
+				if nameRecord.toUnicode() == string:
+					return nameRecord.nameID
+		return nameTable.addName(string, platforms=((3, 1, 1033), ), minNameID=255)
+
+	oldNameIDs = set()
+	anythingChanged = False
+	for newName, instance in zip(newNames, fvarTable.instances):
+		if newName is None:
+			continue
+		oldNameIDs.add(instance.subfamilyNameID)
+		newNameID = nameIDFor(newName)
+		if newNameID != instance.subfamilyNameID:
+			instance.subfamilyNameID = newNameID
+			anythingChanged = True
+		if instance.postscriptNameID != 0xFFFF and postScriptPrefix:
+			oldNameIDs.add(instance.postscriptNameID)
+			postScriptName = postScriptPrefix + "-" + "".join(character for character in newName if character.isalnum())
+			newNameID = nameIDFor(postScriptName)
+			if newNameID != instance.postscriptNameID:
+				instance.postscriptNameID = newNameID
+				anythingChanged = True
+
+	if not anythingChanged:
+		return
+
+	# remove the old instance names that nothing refers to any more:
+	usedNameIDs = {25, statTable.ElidedFallbackNameID}
+	usedNameIDs.update(axis.axisNameID for axis in fvarTable.axes)
+	usedNameIDs.update(record.AxisNameID for record in statTable.DesignAxisRecord.Axis)
+	if statTable.AxisValueArray:
+		usedNameIDs.update(axisValue.ValueNameID for axisValue in statTable.AxisValueArray.AxisValue)
+	for instance in fvarTable.instances:
+		usedNameIDs.add(instance.subfamilyNameID)
+		usedNameIDs.add(instance.postscriptNameID)
+	for oldNameID in oldNameIDs - usedNameIDs:
+		if oldNameID > 255:
+			nameTable.removeNames(nameID=oldNameID)
+
+	font.save(fontPath, reorderTables=False)
+
+
+@objc.python_method
 def fixItalicFvar(font, fontPath):
 	anythingChanged = False
 
@@ -486,6 +631,8 @@ class BetterVFExportCallback(GeneralPlugin):
 			parameterToSTAT(instance, font, fontPath)
 			# FIX STYLE LINKING
 			fixStyleLinking(font, fontPath)
+			# REBUILD FVAR INSTANCES FROM STAT
+			rebuildFvarInstances(font, fontPath)
 			# FIX FVAR
 			fixItalicFvar(font, fontPath)
 			# SET OVERLAP_SIMPLE FLAG

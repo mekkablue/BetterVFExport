@@ -34,6 +34,10 @@ The export plug-in fixes italic PostScript names in the `fvar` table. It turns n
 
 Note that the respective changes happen entirely in the `name` table.
 
+## Named instances in fvar follow STAT
+
+After the `STAT` table is fixed, the plug-in rebuilds the named instances of the `fvar` table. For each instance, it looks up the `STAT` axis values at its design space coordinates and joins their names in the order of the `STAT` axes, leaving out elidable ones. So `wght=400, ital=0` becomes ‘Regular’ (the elided fallback name), not ‘Regular Roman’, `wght=700, ital=0` becomes ‘Bold’, and `wght=700, ital=1` becomes ‘Bold Italic’. PostScript names are rebuilt from the same particles, keeping the prefix of the existing ones. Instances with a coordinate that has no matching `STAT` axis value are left as they are, and so is the whole `fvar` table if the new names would not be unique. Name table entries that nothing refers to afterwards are removed.
+
 ## Style linking for Regular
 
 After the export, the plug-in makes sure that the Regular values in `STAT` are style-linked and elidable. Independently of the *Axis Values* parameters, it turns the axis value of `wght=400` and of `ital=0` (or, if there is no `ital` axis, `slnt=0`) into a Format 3 entry (style linking) with `Flags=2` (elidable). It keeps the existing axis index, name and value, and links to `wght=700`, `ital=1`, or the most negative value of the `slnt` axis. Equivalent Format 1 duplicates are removed. Range (Format 2) entries are left alone. The axis value at `wdth=100` is made elidable too, in whatever format it is. If `STAT` has an `ital` axis but no axis value for it, the plug-in adds one elidable style-linked entry `ital=0>1`, named ‘Roman’ if that name exists in the font, otherwise ‘Regular’, otherwise the fallback name.
