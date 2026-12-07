@@ -13,6 +13,7 @@
 
 import objc
 import os
+import plistlib
 import subprocess
 from fontTools import ttLib
 from fontTools.ttLib.tables import otTables
@@ -24,6 +25,16 @@ from AppKit import NSMenuItem, NSImage
 
 openInFinderPref = "com.mekkablue.BetterVFExport.openInFinder"
 axisValuesParameterName = "Axis Values"
+
+
+@objc.python_method
+def pluginVersion():
+	"""Returns the CFBundleShortVersionString from the Info.plist of this plug-in bundle, or None."""
+	infoPlistPath = os.path.join(os.path.dirname(os.path.dirname(__file__)), "Info.plist")
+	if not os.path.exists(infoPlistPath):
+		return None
+	with open(infoPlistPath, "rb") as infoPlistFile:
+		return plistlib.load(infoPlistFile).get("CFBundleShortVersionString")
 
 
 @objc.python_method
@@ -440,6 +451,26 @@ def fixItalicFvar(font, fontPath):
 
 
 @objc.python_method
+def fixVersionString(font, fontPath):
+	"""
+	Reduces the version string (name ID 5) to ‘Version X.XXX’, with the three decimals of head.fontRevision,
+	e.g. ‘Version 1.000;Glyphs 4.2 (4208)’ becomes ‘Version 1.000’.
+	"""
+	if "head" not in font or "name" not in font:
+		return
+
+	versionString = "Version %.3f" % font["head"].fontRevision
+	anythingChanged = False
+	for nameRecord in font["name"].names:
+		if nameRecord.nameID == 5 and nameRecord.toUnicode() != versionString:
+			nameRecord.string = versionString
+			anythingChanged = True
+
+	if anythingChanged:
+		font.save(fontPath, reorderTables=False)
+
+
+@objc.python_method
 def setOverlapSimpleFlag(font, fontPath):
 	"""
 	Sets the OVERLAP_SIMPLE bit (0x40) on the first point of every simple glyph in TrueType-flavored
@@ -607,7 +638,8 @@ class BetterVFExportCallback(GeneralPlugin):
 
 		# menu item
 		newMenuItem = NSMenuItem.new()
-		newMenuItem.setTitle_(self.name)
+		version = pluginVersion()
+		newMenuItem.setTitle_("%s %s" % (self.name, version) if version else self.name)
 
 		image = None
 		try:
@@ -635,6 +667,9 @@ class BetterVFExportCallback(GeneralPlugin):
 			rebuildFvarInstances(font, fontPath)
 			# FIX FVAR
 			fixItalicFvar(font, fontPath)
+			# FIX VERSION STRING (NAME ID 5)
+			fixVersionString(font, fontPath)
+
 			# SET OVERLAP_SIMPLE FLAG
 			setOverlapSimpleFlag(font, fontPath)
 
